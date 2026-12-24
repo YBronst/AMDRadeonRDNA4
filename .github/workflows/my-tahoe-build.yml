@@ -11,13 +11,14 @@ jobs:
     runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
 
       - name: Setup Local Tools Environment
         run: |
           TOOLS_DIR="/Users/yitzhakbronstein/Developer/tools"
           export PATH="$TOOLS_DIR/bin:$TOOLS_DIR/llvm-build/bin:/Applications/CMake.app/Contents/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
           
-          # Проверка основных инструментов сборки
           for tool in ninja meson glslangValidator cmake; do
             if ! command -v "$tool" >/dev/null 2>&1; then
               echo "Error: $tool not found in PATH"
@@ -40,15 +41,18 @@ jobs:
           tools/build/fetch-linux.sh
           tools/build/fetch-firmware.sh
 
-      - name: Build Kext, Metal, Mesa & Package
+      - name: Build Kext, Metal, Mesa & Package (Sequential)
         run: |
           TOOLS_DIR="/Users/yitzhakbronstein/Developer/tools"
           export PATH="$TOOLS_DIR/bin:$TOOLS_DIR/llvm-build/bin:/Applications/CMake.app/Contents/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
           export DEVELOPER_DIR="$(xcode-select -p)"
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 
-          make clean || true
-          make -j$(sysctl -n hw.ncpu) PVGPU=1 all metal-helper mesa metal-driver package
+          make PVGPU=1 all
+          make PVGPU=1 metal-helper
+          make PVGPU=1 mesa
+          make PVGPU=1 metal-driver
+          make PVGPU=1 package
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
