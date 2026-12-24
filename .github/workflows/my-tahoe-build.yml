@@ -80,6 +80,12 @@ jobs:
         with:
           name: Tahoe-RDNA4-Release
           path: |
-            Build/AMDRadeonRDNA4-*-RELEASE/
+            Build/AMDRadeonRDNA4-*-RELEASE/AMDRadeonRDNA4.kext
+            Build/AMDRadeonRDNA4-*-RELEASE/AMDRadeonRDNA4MTLDriver.bundle
+            Build/AMDRadeonRDNA4-*-RELEASE/bin
+            Build/AMDRadeonRDNA4-*-RELEASE/mtlprobe
+            Build/AMDRadeonRDNA4-*-RELEASE/efi.sh
+            Build/AMDRadeonRDNA4-*-RELEASE/*.pkg
             Build/*.pkg
           retention-days: 7
+
