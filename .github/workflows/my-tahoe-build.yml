@@ -15,17 +15,20 @@ jobs:
       - name: Setup Local Tools Environment
         run: |
           TOOLS_DIR="/Users/yitzhakbronstein/Developer/tools"
-          export PATH="$TOOLS_DIR/bin:/Applications/CMake.app/Contents/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          export PATH="$TOOLS_DIR/bin:$TOOLS_DIR/llvm-build/bin:/Applications/CMake.app/Contents/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
           
-          # Проверка наличия инструментов
-          for tool in ninja meson glslangValidator cmake llvm-mc; do
+          # Проверка основных инструментов сборки
+          for tool in ninja meson glslangValidator cmake; do
             if ! command -v "$tool" >/dev/null 2>&1; then
-              echo "Error: $tool not found in $TOOLS_DIR/bin"
+              echo "Error: $tool not found in PATH"
               exit 1
             fi
           done
 
           echo "$TOOLS_DIR/bin" >> "$GITHUB_PATH"
+          if [ -d "$TOOLS_DIR/llvm-build/bin" ]; then
+            echo "$TOOLS_DIR/llvm-build/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Submodules
         run: |
@@ -40,7 +43,7 @@ jobs:
       - name: Build Kext, Metal, Mesa & Package
         run: |
           TOOLS_DIR="/Users/yitzhakbronstein/Developer/tools"
-          export PATH="$TOOLS_DIR/bin:/Applications/CMake.app/Contents/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          export PATH="$TOOLS_DIR/bin:$TOOLS_DIR/llvm-build/bin:/Applications/CMake.app/Contents/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
           export DEVELOPER_DIR="$(xcode-select -p)"
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 
@@ -55,4 +58,3 @@ jobs:
             Build/AMDRadeonRDNA4-*-RELEASE/
             Build/*.pkg
           retention-days: 7
-
