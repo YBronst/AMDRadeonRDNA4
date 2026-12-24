@@ -1,0 +1,58 @@
+name: My Tahoe Build (Local Tools)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-tahoe:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Local Tools Environment
+        run: |
+          TOOLS_DIR="/Users/yitzhakbronstein/Developer/tools"
+          export PATH="$TOOLS_DIR/bin:/Applications/CMake.app/Contents/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          
+          # Проверка наличия инструментов
+          for tool in ninja meson glslangValidator cmake llvm-mc; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "Error: $tool not found in $TOOLS_DIR/bin"
+              exit 1
+            fi
+          done
+
+          echo "$TOOLS_DIR/bin" >> "$GITHUB_PATH"
+
+      - name: Submodules
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1
+
+      - name: Fetch Linux & Firmware
+        run: |
+          tools/build/fetch-linux.sh
+          tools/build/fetch-firmware.sh
+
+      - name: Build Kext, Metal, Mesa & Package
+        run: |
+          TOOLS_DIR="/Users/yitzhakbronstein/Developer/tools"
+          export PATH="$TOOLS_DIR/bin:/Applications/CMake.app/Contents/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          export DEVELOPER_DIR="$(xcode-select -p)"
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+
+          make clean || true
+          make -j$(sysctl -n hw.ncpu) PVGPU=1 all metal-helper mesa metal-driver package
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tahoe-RDNA4-Release
+          path: |
+            Build/AMDRadeonRDNA4-*-RELEASE/
+            Build/*.pkg
+          retention-days: 7
+
