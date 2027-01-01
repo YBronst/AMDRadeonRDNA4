@@ -1,4 +1,175 @@
-      # В конце джобы build-tahoe оставляем ТОЛЬКО этот шаг загрузки (Upload DMG удаляем):
+name: Tahoe Build (Local Tools)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tahoe:
+    runs-on: self-hosted
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - config: RELEASE
+            make_args: "CONFIG=RELEASE"
+          - config: DEBUG
+            make_args: "CONFIG=DEBUG"
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Setup Local Tools inside actions-runner
+        run: |
+          TOOLS_DIR="/Users/yitzhakbronstein/Developer/actions-runner/_local-tools"
+          BIN_DIR="$TOOLS_DIR/bin"
+          SRC_DIR="$TOOLS_DIR/src"
+          mkdir -p "$BIN_DIR" "$SRC_DIR"
+          export PATH="$BIN_DIR:/Applications/CMake.app/Contents/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          GH="https://github.com"
+
+          if [ ! -x "$BIN_DIR/ninja" ]; then
+            echo "Building ninja..."
+            rm -rf "$SRC_DIR/ninja" "$SRC_DIR/ninja-build"
+            git clone --depth 1 -q "$GH/ninja-build/ninja.git" "$SRC_DIR/ninja"
+            cmake -S "$SRC_DIR/ninja" -B "$SRC_DIR/ninja-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+            cmake --build "$SRC_DIR/ninja-build" -j8
+            cp -f "$SRC_DIR/ninja-build/ninja" "$BIN_DIR/ninja"
+            chmod +x "$BIN_DIR/ninja"
+          fi
+
+          if [ ! -x "$BIN_DIR/meson" ]; then
+            echo "Installing meson..."
+            rm -rf "$TOOLS_DIR/meson"
+            git clone --depth 1 -q "$GH/mesonbuild/meson.git" "$TOOLS_DIR/meson"
+            ln -sf "$TOOLS_DIR/meson/meson.py" "$BIN_DIR/meson"
+            chmod +x "$BIN_DIR/meson"
+          fi
+
+          if [ ! -x "$BIN_DIR/glslangValidator" ]; then
+            echo "Building glslangValidator..."
+            rm -rf "$SRC_DIR/glslang" "$SRC_DIR/glslang-build"
+            git clone --depth 1 -q "$GH/KhronosGroup/glslang.git" "$SRC_DIR/glslang"
+            cmake -S "$SRC_DIR/glslang" -B "$SRC_DIR/glslang-build" -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=OFF -DBUILD_TESTING=OFF -DENABLE_CTEST=OFF
+            cmake --build "$SRC_DIR/glslang-build" --target glslang-standalone -j8
+            cp -f "$SRC_DIR/glslang-build/StandAlone/glslangValidator" "$BIN_DIR/glslangValidator"
+            chmod +x "$BIN_DIR/glslangValidator"
+          fi
+
+          if [ ! -x "$BIN_DIR/spirv-cross" ]; then
+            echo "Building spirv-cross..."
+            rm -rf "$SRC_DIR/spirv-cross" "$SRC_DIR/spirv-cross-build"
+            git clone --depth 1 -q "$GH/KhronosGroup/SPIRV-Cross.git" "$SRC_DIR/spirv-cross"
+            cmake -S "$SRC_DIR/spirv-cross" -B "$SRC_DIR/spirv-cross-build" -DCMAKE_BUILD_TYPE=Release -DSPIRV_CROSS_ENABLE_TESTS=OFF
+            cmake --build "$SRC_DIR/spirv-cross-build" -j8
+            cp -f "$SRC_DIR/spirv-cross-build/spirv-cross" "$BIN_DIR/spirv-cross"
+            chmod +x "$BIN_DIR/spirv-cross"
+          fi
+
+          rm -rf "$SRC_DIR"
+
+          for tool in ninja meson glslangValidator spirv-cross cmake; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "Error: $tool not found in PATH"
+              exit 1
+            fi
+            echo "Ready: $tool -> $(command -v "$tool")"
+          done
+
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          echo "/Applications/CMake.app/Contents/bin" >> "$GITHUB_PATH"
+
+      - name: Submodules (Mesa + FidelityFX + MacKernelSDK + Lilu)
+        run: |
+          git submodule sync
+          git -C lib/Mesa sparse-checkout disable 2>/dev/null || true
+          git submodule update --init --depth 1 lib/MacKernelSDK lib/Lilu lib/Mesa
+
+          if [ ! -f "lib/FidelityFX-SDK/LICENSE.txt" ]; then
+            fsr_sha=$(git ls-tree HEAD lib/FidelityFX-SDK | awk '{print $3}')
+            git -C lib/FidelityFX-SDK init -q
+            git -C lib/FidelityFX-SDK remote add origin "$(git config -f .gitmodules submodule.lib/FidelityFX-SDK.url)" 2>/dev/null || true
+            git -C lib/FidelityFX-SDK sparse-checkout set --no-cone /sdk/include/ /sdk/src/backends/vk/shaders/fsr3upscaler/ /sdk/src/components/fsr3upscaler/ /LICENSE.txt
+            git -C lib/FidelityFX-SDK fetch -q --depth 1 --filter=blob:none origin "$fsr_sha"
+            git -C lib/FidelityFX-SDK checkout -q FETCH_HEAD
+          fi
+
+          if [ ! -f "lib/FidelityFX-FSR/license.txt" ]; then
+            fsr1_sha=$(git ls-tree HEAD lib/FidelityFX-FSR | awk '{print $3}')
+            git -C lib/FidelityFX-FSR init -q
+            git -C lib/FidelityFX-FSR remote add origin "$(git config -f .gitmodules submodule.lib/FidelityFX-FSR.url)" 2>/dev/null || true
+            git -C lib/FidelityFX-FSR sparse-checkout set --no-cone /license.txt /ffx-fsr2-api/
+            git -C lib/FidelityFX-FSR fetch -q --depth 1 --filter=blob:none origin "$fsr1_sha"
+            git -C lib/FidelityFX-FSR checkout -q FETCH_HEAD
+          fi
+
+      - name: Fetch Linux & Firmware
+        run: |
+          tools/build/fetch-linux.sh
+          tools/build/fetch-firmware.sh
+
+      - name: Build Kext, Metal Bundle (${{ matrix.config }}), Mesa & Package
+        env:
+          MAKEFLAGS: "-j8"
+          CMAKE_BUILD_PARALLEL_LEVEL: "8"
+        run: |
+          export DEVELOPER_DIR="$(xcode-select -p)"
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          export TMPDIR="$RUNNER_TEMP/metal-user-tmp"
+          mkdir -p "$TMPDIR"
+
+          WRAP_DIR="$RUNNER_TEMP/bin-wrap"
+          mkdir -p "$WRAP_DIR"
+
+          REAL_NINJA="$(command -v ninja)"
+          cat <<EOF > "$WRAP_DIR/ninja"
+          #!/bin/bash
+          case " \$* " in
+            *" -t "*|*" --version "*) exec "$REAL_NINJA" "\$@" ;;
+            *) exec "$REAL_NINJA" -j8 "\$@" ;;
+          esac
+          EOF
+          chmod +x "$WRAP_DIR/ninja"
+          export PATH="$WRAP_DIR:$PATH"
+
+          RUN_CMD="taskpolicy -c utility nice -n 12"
+          EXTRA_ARGS="${{ matrix.make_args }}"
+
+          $RUN_CMD make -j8 PVGPU=1 $EXTRA_ARGS all
+          $RUN_CMD make -j8 PVGPU=1 $EXTRA_ARGS metal-helper
+          $RUN_CMD make -j8 PVGPU=1 $EXTRA_ARGS mesa
+          $RUN_CMD make -j8 PVGPU=1 $EXTRA_ARGS metal-driver
+          $RUN_CMD make -j8 PVGPU=1 $EXTRA_ARGS package
+
+          OUT_DIR="$(make -s product-dir PVGPU=1 $EXTRA_ARGS)"
+          mkdir -p "$OUT_DIR/bin"
+
+          clang -arch x86_64 -mmacosx-version-min=11.0 -fobjc-arc tools/metal/m1/mtlprobe.m \
+            -framework Foundation -framework Metal -framework IOSurface \
+            -framework AppKit -framework QuartzCore -framework IOKit \
+            -o "$OUT_DIR/bin/mtlprobe"
+
+          cp -f "$OUT_DIR/bin/mtlprobe" "$OUT_DIR/mtlprobe"
+          cp -f tools/package/efi.sh "$OUT_DIR/efi.sh"
+          chmod +x "$OUT_DIR/efi.sh"
+
+          STAGE_DIR="$RUNNER_TEMP/stage-${{ matrix.config }}"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          cp -R "$OUT_DIR/AMDRadeonRDNA4.kext" "$STAGE_DIR/"
+          cp -R "$OUT_DIR/AMDRadeonRDNA4MTLDriver.bundle" "$STAGE_DIR/"
+          cp -R "$OUT_DIR/bin" "$STAGE_DIR/"
+          cp -f "$OUT_DIR/mtlprobe" "$STAGE_DIR/"
+          cp -f "$OUT_DIR/efi.sh" "$STAGE_DIR/"
+          cp -f README.md "$STAGE_DIR/README.txt" 2>/dev/null || cp -f README.txt "$STAGE_DIR/README.txt" 2>/dev/null || true
+
+          find Build -maxdepth 2 -name "*${{ matrix.config }}*.pkg" -exec cp -f {} "$STAGE_DIR/" \;
+
       - name: Upload Stage (${{ matrix.config }})
         uses: actions/upload-artifact@v4
         with:
@@ -19,20 +190,18 @@
         run: |
           WORK_DIR="$RUNNER_TEMP/release-work"
           FINAL_DIR="$RUNNER_TEMP/final-assets"
-          rm -rf "$FINAL_DIR" && mkdir -p "$FINAL_DIR"
+          rm -rf "$FINAL_DIR"
+          mkdir -p "$FINAL_DIR"
 
-          # Определяем базовое имя с версией по файлу .pkg (например, AMDRadeonRDNA4-0.7.0)
           PKG_FILE=$(find "$WORK_DIR/stage-RELEASE" -name "*.pkg" | head -n 1)
           BASE_NAME=$(basename "$PKG_FILE" .pkg | sed -E 's/-(RELEASE|DEBUG)$//')
 
-          # 1. Собираем папки и ZIP-архивы для RELEASE и DEBUG
           for CFG in RELEASE DEBUG; do
             FOLDER_NAME="${BASE_NAME}-${CFG}"
             rm -rf "$WORK_DIR/$FOLDER_NAME"
             mkdir -p "$WORK_DIR/$FOLDER_NAME"
             cp -R "$WORK_DIR/stage-$CFG/"* "$WORK_DIR/$FOLDER_NAME/"
 
-            # Убираем суффикс -RELEASE/-DEBUG у .pkg внутри папки, чтобы имя совпадало со скриншотом
             cd "$WORK_DIR/$FOLDER_NAME"
             for f in *-${CFG}.pkg; do
               [ -e "$f" ] && mv "$f" "${f/-${CFG}.pkg/.pkg}"
@@ -42,14 +211,12 @@
             ditto -c -k --sequesterRsrc --keepParent "$FOLDER_NAME" "$FINAL_DIR/${FOLDER_NAME}.zip"
           done
 
-          # 2. Создаем .dmg из готовой папки RELEASE (структура будет 1-в-1 как на скриншоте)
           hdiutil create \
             -volname "$BASE_NAME" \
             -srcfolder "$WORK_DIR/${BASE_NAME}-RELEASE" \
             -ov -format UDZO \
             "$FINAL_DIR/${BASE_NAME}.dmg"
 
-          # 3. Генерируем контрольные суммы
           cd "$FINAL_DIR"
           shasum -a 256 "${BASE_NAME}-DEBUG.zip" "${BASE_NAME}-RELEASE.zip" "${BASE_NAME}.dmg" > SHA256SUMS
           cat SHA256SUMS
