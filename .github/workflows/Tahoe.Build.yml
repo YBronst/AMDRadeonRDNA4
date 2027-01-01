@@ -114,7 +114,7 @@ jobs:
 
       - name: Clean old packages
         run: |
-          rm -f Build/*.dmg Build/*/*.dmg Build/*.pkg Build/*/*.pkg
+          rm -rf build/*.dmg build/*/*.dmg build/*.pkg build/*/*.pkg Build/*.dmg Build/*/*.dmg Build/*.pkg Build/*/*.pkg
 
       - name: Build Kext, Metal Bundle (${{ matrix.config }}), Mesa & Package
         env:
@@ -164,7 +164,7 @@ jobs:
       - name: Package Clean ZIP (${{ matrix.config }}) and DMG
         run: |
           OUT_DIR="$(make -s product-dir PVGPU=1 ${{ matrix.make_args }})"
-          # Определяем имя с версией (например, AMDRadeonRDNA4-0.7.0)
+          BUILD_ROOT="$(dirname "$OUT_DIR")"
           BASE_NAME=$(basename "$OUT_DIR" | sed -E 's/-(RELEASE|DEBUG)$//')
           FOLDER_NAME="${BASE_NAME}-${{ matrix.config }}"
 
@@ -174,7 +174,6 @@ jobs:
           rm -rf "$STAGE_ROOT" "$DIST_DIR"
           mkdir -p "$TARGET_DIR" "$DIST_DIR"
 
-          # Собираем ровно 7 нужных элементов (без .dmg!)
           cp -R "$OUT_DIR/AMDRadeonRDNA4.kext" "$TARGET_DIR/"
           cp -R "$OUT_DIR/AMDRadeonRDNA4MTLDriver.bundle" "$TARGET_DIR/"
           cp -R "$OUT_DIR/bin" "$TARGET_DIR/"
@@ -188,18 +187,21 @@ jobs:
             cp -f README.md "$TARGET_DIR/README.txt"
           fi
 
-          PKG_SRC=$(find Build -maxdepth 2 -name "*.pkg" | head -n 1)
+          PKG_SRC=$(find "$BUILD_ROOT" . -maxdepth 3 -name "*.pkg" 2>/dev/null | head -n 1)
           if [ -n "$PKG_SRC" ]; then
             cp -f "$PKG_SRC" "$TARGET_DIR/${BASE_NAME}.pkg"
           fi
 
-          # Упаковываем через zip -ry (сохраняет симлинки в .kext/.bundle, без ошибок ditto)
           cd "$STAGE_ROOT"
           zip -ry -q "$DIST_DIR/${FOLDER_NAME}.zip" "$FOLDER_NAME"
 
-          # Для RELEASE забираем оригинальный .dmg отдельно (вне zip)
+          cd "$GITHUB_WORKSPACE"
           if [ "${{ matrix.config }}" = "RELEASE" ]; then
-            DMG_SRC=$(find Build -maxdepth 2 -name "*.dmg" | head -n 1)
+            DMG_SRC=$(find "$BUILD_ROOT" . -maxdepth 3 -name "*.dmg" 2>/dev/null | head -n 1)
+            if [ -z "$DMG_SRC" ]; then
+              echo "Error: .dmg file not found in $BUILD_ROOT or workspace"
+              exit 1
+            fi
             cp -f "$DMG_SRC" "$DIST_DIR/${BASE_NAME}.dmg"
           fi
 
