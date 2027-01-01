@@ -112,6 +112,10 @@ jobs:
           tools/build/fetch-linux.sh
           tools/build/fetch-firmware.sh
 
+      - name: Clean old packages
+        run: |
+          rm -f Build/*.dmg Build/*/*.dmg Build/*.pkg Build/*/*.pkg
+
       - name: Build Kext, Metal Bundle (${{ matrix.config }}), Mesa & Package
         env:
           MAKEFLAGS: "-j8"
@@ -157,73 +161,81 @@ jobs:
           cp -f tools/package/efi.sh "$OUT_DIR/efi.sh"
           chmod +x "$OUT_DIR/efi.sh"
 
-          STAGE_DIR="$RUNNER_TEMP/stage-${{ matrix.config }}"
-          rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR"
+      - name: Package Clean ZIP (${{ matrix.config }}) and DMG
+        run: |
+          OUT_DIR="$(make -s product-dir PVGPU=1 ${{ matrix.make_args }})"
+          # Определяем имя с версией (например, AMDRadeonRDNA4-0.7.0)
+          BASE_NAME=$(basename "$OUT_DIR" | sed -E 's/-(RELEASE|DEBUG)$//')
+          FOLDER_NAME="${BASE_NAME}-${{ matrix.config }}"
 
-          cp -R "$OUT_DIR/AMDRadeonRDNA4.kext" "$STAGE_DIR/"
-          cp -R "$OUT_DIR/AMDRadeonRDNA4MTLDriver.bundle" "$STAGE_DIR/"
-          cp -R "$OUT_DIR/bin" "$STAGE_DIR/"
-          cp -f "$OUT_DIR/mtlprobe" "$STAGE_DIR/"
-          cp -f "$OUT_DIR/efi.sh" "$STAGE_DIR/"
-          cp -f README.md "$STAGE_DIR/README.txt" 2>/dev/null || cp -f README.txt "$STAGE_DIR/README.txt" 2>/dev/null || true
+          STAGE_ROOT="$RUNNER_TEMP/stage-root"
+          TARGET_DIR="$STAGE_ROOT/$FOLDER_NAME"
+          DIST_DIR="$RUNNER_TEMP/dist-${{ matrix.config }}"
+          rm -rf "$STAGE_ROOT" "$DIST_DIR"
+          mkdir -p "$TARGET_DIR" "$DIST_DIR"
 
-          find Build -maxdepth 2 -name "*${{ matrix.config }}*.pkg" -exec cp -f {} "$STAGE_DIR/" \;
+          # Собираем ровно 7 нужных элементов (без .dmg!)
+          cp -R "$OUT_DIR/AMDRadeonRDNA4.kext" "$TARGET_DIR/"
+          cp -R "$OUT_DIR/AMDRadeonRDNA4MTLDriver.bundle" "$TARGET_DIR/"
+          cp -R "$OUT_DIR/bin" "$TARGET_DIR/"
+          cp -f "$OUT_DIR/mtlprobe" "$TARGET_DIR/"
+          cp -f "$OUT_DIR/efi.sh" "$TARGET_DIR/"
+          chmod +x "$TARGET_DIR/mtlprobe" "$TARGET_DIR/efi.sh" "$TARGET_DIR/bin/mtlprobe"
 
-      - name: Upload Stage (${{ matrix.config }})
+          if [ -f "README.txt" ]; then
+            cp -f README.txt "$TARGET_DIR/README.txt"
+          elif [ -f "README.md" ]; then
+            cp -f README.md "$TARGET_DIR/README.txt"
+          fi
+
+          PKG_SRC=$(find Build -maxdepth 2 -name "*.pkg" | head -n 1)
+          if [ -n "$PKG_SRC" ]; then
+            cp -f "$PKG_SRC" "$TARGET_DIR/${BASE_NAME}.pkg"
+          fi
+
+          # Упаковываем через zip -ry (сохраняет симлинки в .kext/.bundle, без ошибок ditto)
+          cd "$STAGE_ROOT"
+          zip -ry -q "$DIST_DIR/${FOLDER_NAME}.zip" "$FOLDER_NAME"
+
+          # Для RELEASE забираем оригинальный .dmg отдельно (вне zip)
+          if [ "${{ matrix.config }}" = "RELEASE" ]; then
+            DMG_SRC=$(find Build -maxdepth 2 -name "*.dmg" | head -n 1)
+            cp -f "$DMG_SRC" "$DIST_DIR/${BASE_NAME}.dmg"
+          fi
+
+      - name: Upload ZIP (${{ matrix.config }})
         uses: actions/upload-artifact@v4
         with:
-          name: stage-${{ matrix.config }}
-          path: ${{ runner.temp }}/stage-${{ matrix.config }}
-          retention-days: 1
+          name: AMDRadeonRDNA4-${{ matrix.config }}-ZIP
+          path: ${{ runner.temp }}/dist-${{ matrix.config }}/*-${{ matrix.config }}.zip
+          retention-days: 7
 
-  package-release:
+      - name: Upload DMG (RELEASE only)
+        if: matrix.config == 'RELEASE'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AMDRadeonRDNA4-DMG
+          path: ${{ runner.temp }}/dist-RELEASE/*.dmg
+          retention-days: 7
+
+  checksums:
     needs: build-tahoe
     runs-on: self-hosted
     steps:
-      - name: Download All Stages
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: ${{ runner.temp }}/release-work
+          path: ${{ runner.temp }}/all-assets
+          merge-multiple: true
 
-      - name: Pack ZIPs, Create DMG and Generate SHA256SUMS
+      - name: Generate SHA256SUMS
         run: |
-          WORK_DIR="$RUNNER_TEMP/release-work"
-          FINAL_DIR="$RUNNER_TEMP/final-assets"
-          rm -rf "$FINAL_DIR"
-          mkdir -p "$FINAL_DIR"
-
-          PKG_FILE=$(find "$WORK_DIR/stage-RELEASE" -name "*.pkg" | head -n 1)
-          BASE_NAME=$(basename "$PKG_FILE" .pkg | sed -E 's/-(RELEASE|DEBUG)$//')
-
-          for CFG in RELEASE DEBUG; do
-            FOLDER_NAME="${BASE_NAME}-${CFG}"
-            rm -rf "$WORK_DIR/$FOLDER_NAME"
-            mkdir -p "$WORK_DIR/$FOLDER_NAME"
-            cp -R "$WORK_DIR/stage-$CFG/"* "$WORK_DIR/$FOLDER_NAME/"
-
-            cd "$WORK_DIR/$FOLDER_NAME"
-            for f in *-${CFG}.pkg; do
-              [ -e "$f" ] && mv "$f" "${f/-${CFG}.pkg/.pkg}"
-            done
-
-            cd "$WORK_DIR"
-            ditto -c -k --sequesterRsrc --keepParent "$FOLDER_NAME" "$FINAL_DIR/${FOLDER_NAME}.zip"
-          done
-
-          hdiutil create \
-            -volname "$BASE_NAME" \
-            -srcfolder "$WORK_DIR/${BASE_NAME}-RELEASE" \
-            -ov -format UDZO \
-            "$FINAL_DIR/${BASE_NAME}.dmg"
-
-          cd "$FINAL_DIR"
-          shasum -a 256 "${BASE_NAME}-DEBUG.zip" "${BASE_NAME}-RELEASE.zip" "${BASE_NAME}.dmg" > SHA256SUMS
+          cd "$RUNNER_TEMP/all-assets"
+          shasum -a 256 *-DEBUG.zip *-RELEASE.zip *.dmg > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Upload Final Release Bundle
+      - name: Upload SHA256SUMS
         uses: actions/upload-artifact@v4
         with:
-          name: Release-Assets
-          path: ${{ runner.temp }}/final-assets/*
+          name: SHA256SUMS
+          path: ${{ runner.temp }}/all-assets/SHA256SUMS
           retention-days: 7
